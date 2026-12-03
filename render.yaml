@@ -1,0 +1,30 @@
+databases:
+  - name: vistaro-db
+    databaseName: vistaro
+    user: vistaro_user
+    plan: free
+
+services:
+  - type: web
+    name: vistaro-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install --no-audit --no-fund && npx prisma generate
+    startCommand: npx prisma migrate deploy && node prisma/seed_safe.js && node src/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vistaro-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: COOKIE_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGIN
+        value: https://vistaro-app.vercel.app

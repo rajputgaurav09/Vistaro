@@ -1,75 +1,80 @@
 import express from 'express';
-import { db } from '../db/database.js';
-import { authenticateToken, requireRole } from '../middleware/auth.js';
+import { prisma } from '../db/prisma.js';
+import { authenticateToken, loadUserContext, requireRole } from '../middleware/auth.js';
+import { mapAuditLog, mapServiceRequest } from '../db/mappers.js';
 
 const router = express.Router();
 
-// All routes require admin role
 router.use(authenticateToken, requireRole(['admin']));
 
-// GET /api/v1/admin/stats - Overview metrics
-router.get('/stats', (req, res) => {
-  const usersCount = db.get('users').length;
-  const oppsCount = db.get('opportunities').length;
-  const proposalsCount = db.get('proposals').length;
-  const serviceRequestsCount = db.get('service_requests').length;
-  const vendorsCount = db.get('vendor_profiles').length;
+// GET /api/v1/admin/stats
+router.get('/stats', async (req, res, next) => {
+  try {
+    const [total_users, total_opportunities, total_proposals, total_service_requests, total_vendors] = await Promise.all([
+      prisma.user.count(),
+      prisma.opportunity.count(),
+      prisma.proposal.count(),
+      prisma.serviceRequest.count(),
+      prisma.vendorProfile.count()
+    ]);
 
-  res.json({
-    stats: {
-      total_users: usersCount,
-      total_opportunities: oppsCount,
-      total_proposals: proposalsCount,
-      total_service_requests: serviceRequestsCount,
-      total_vendors: vendorsCount
-    }
-  });
+    res.json({
+      stats: {
+        total_users,
+        total_opportunities,
+        total_proposals,
+        total_service_requests,
+        total_vendors
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-// GET /api/v1/admin/service-queue - Complete service request management queue
-router.get('/service-queue', (req, res) => {
-  const { status, service_slug } = req.query;
-  let requests = db.get('service_requests');
+// GET /api/v1/admin/service-queue
+router.get('/service-queue', async (req, res, next) => {
+  try {
+    const { status, service_slug } = req.query;
+    const where = {};
+    if (status && status !== 'all') where.status = status;
+    if (service_slug && service_slug !== 'all') where.serviceSlug = service_slug;
 
-  if (status && status !== 'all') {
-    requests = requests.filter(r => r.status === status);
+    const requests = await prisma.serviceRequest.findMany({
+      where,
+      include: { quote: true, milestones: true },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.json({ requests: requests.map(mapServiceRequest), count: requests.length });
+  } catch (err) {
+    next(err);
   }
-  if (service_slug && service_slug !== 'all') {
-    requests = requests.filter(r => r.service_slug === service_slug);
-  }
-
-  const enriched = requests.map(r => {
-    const quote = db.findOne('service_quotes', q => q.service_request_id === r.id);
-    const milestones = db.find('service_milestones', m => m.service_request_id === r.id);
-    return {
-      ...r,
-      quote,
-      milestones
-    };
-  });
-
-  res.json({ requests: enriched, count: enriched.length });
 });
 
 // GET /api/v1/admin/audit-logs
-router.get('/audit-logs', (req, res) => {
-  const logs = db.get('audit_logs');
-  res.json({ logs: logs.slice(0, 50), count: logs.length });
+router.get('/audit-logs', async (req, res, next) => {
+  try {
+    const logs = await prisma.auditLog.findMany({
+      take: 50,
+      orderBy: { createdAt: 'desc' }
+    });
+    const total = await prisma.auditLog.count();
+    res.json({ logs: logs.map(mapAuditLog), count: total });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /api/v1/admin/users
-router.get('/users', (req, res) => {
-  const users = db.get('users').map(u => ({
-    id: u.id,
-    name: u.name,
-    email: u.email,
-    role: u.role,
-    title: u.title,
-    phone: u.phone,
-    organisation_id: u.organisation_id,
-    organisation: db.findById('organisations', u.organisation_id)
-  }));
-  res.json({ users });
+router.get('/users', async (req, res, next) => {
+  try {
+    const users = await prisma.user.findMany({ orderBy: { createdAt: 'asc' } });
+    const mapped = await Promise.all(users.map(u => loadUserContext(u.id)));
+    res.json({ users: mapped.filter(Boolean) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

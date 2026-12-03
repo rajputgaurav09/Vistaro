@@ -55,7 +55,7 @@ export const Opportunities = ({ onSelectOpportunity, onNavigate }) => {
   useEffect(() => {
     const fetchMeta = async () => {
       try {
-        const catRes = await fetch('/api/v1/opportunities/meta/categories').then(r => r.json());
+        const catRes = await api.getCategories();
         setCategories(catRes.categories || []);
       } catch (err) {
         console.error(err);

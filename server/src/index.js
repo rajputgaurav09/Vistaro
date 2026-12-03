@@ -7,7 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { CONFIG } from './config.js';
-import { db } from './db/database.js';
+import { prisma, verifyDatabaseConnection } from './db/prisma.js';
 
 import authRoutes from './routes/auth.js';
 import opportunityRoutes from './routes/opportunities.js';
@@ -25,14 +25,27 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const app = express();
+app.set('trust proxy', 1);
 
 // Security & Parsing Middleware
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 app.use(cookieParser(CONFIG.COOKIE_SECRET));
+
+const allowedOrigins = CONFIG.CORS_ORIGIN
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 app.use(cors({
-  origin: true, // Echo origin to allow development and credentials
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalizedOrigin = origin.replace(/\/+$/, '');
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin) || CONFIG.NODE_ENV !== 'production') {
+      return callback(null, true);
+    }
+    return callback(new Error('CORS origin not permitted'));
+  },
   credentials: true
 }));
 app.use(express.json({ limit: '10mb' }));
@@ -48,18 +61,41 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
-// Static uploads serving
-app.use('/uploads', express.static(CONFIG.UPLOADS_DIR));
+// Static uploads serving (safe if dir exists)
+try {
+  if (!fs.existsSync(CONFIG.UPLOADS_DIR)) {
+    fs.mkdirSync(CONFIG.UPLOADS_DIR, { recursive: true });
+  }
+  app.use('/uploads', express.static(CONFIG.UPLOADS_DIR));
+} catch {
+  // Ignore read-only serverless fs
+}
 
-// API Health Check
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    service: 'Vistaro Backend API',
-    version: '2.0.0',
-    timestamp: new Date().toISOString()
-  });
-});
+// API Health Check (verifies live PostgreSQL connectivity)
+const healthHandler = async (req, res) => {
+  try {
+    await verifyDatabaseConnection();
+    res.json({
+      status: 'ok',
+      service: 'Vistaro Backend API',
+      database: 'postgresql',
+      connected: true,
+      version: '2.0.0',
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    res.status(503).json({
+      status: 'error',
+      service: 'Vistaro Backend API',
+      database: 'postgresql',
+      connected: false,
+      error: 'Database connection check failed',
+      timestamp: new Date().toISOString()
+    });
+  }
+};
+app.get('/api/health', healthHandler);
+app.get('/api/v1/health', healthHandler);
 
 // Mounted Routes
 app.use('/api/v1/auth', authRoutes);
@@ -74,7 +110,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/assistant', assistantRoutes);
 app.use('/api/v1/admin', adminRoutes);
 
-// Serve built React SPA if available
+// Serve built React SPA if available, otherwise return API service status on /
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
   app.use(express.static(clientDist));
@@ -83,6 +119,14 @@ if (fs.existsSync(clientDist)) {
       return next();
     }
     res.sendFile(path.join(clientDist, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.json({
+      service: 'Vistaro Backend API',
+      status: 'running',
+      health: '/api/health'
+    });
   });
 }
 
@@ -95,14 +139,25 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Auto-start server only when executed directly (not when imported in tests)
+// Auto-start server only when executed directly (not when imported in tests or serverless)
 if (process.argv[1] && process.argv[1].replace(/\\/g, '/').endsWith('src/index.js')) {
-  app.listen(CONFIG.PORT, '0.0.0.0', () => {
-    console.log(`===============================================`);
-    console.log(`🚀 Vistaro Server running on http://localhost:${CONFIG.PORT}`);
-    console.log(`📦 Database loaded with ${db.get('opportunities').length} opportunities & ${db.get('vendor_profiles').length} vendor profiles`);
-    console.log(`===============================================`);
-  });
+  verifyDatabaseConnection()
+    .then(async () => {
+      const [oppCount, vendorCount] = await Promise.all([
+        prisma.opportunity.count(),
+        prisma.vendorProfile.count()
+      ]);
+      app.listen(CONFIG.PORT, '0.0.0.0', () => {
+        console.log(`===============================================`);
+        console.log(`Vistaro Server running on http://localhost:${CONFIG.PORT}`);
+        console.log(`PostgreSQL connected: ${oppCount} opportunities & ${vendorCount} vendor profiles`);
+        console.log(`===============================================`);
+      });
+    })
+    .catch((err) => {
+      console.error('FATAL: Could not connect to PostgreSQL database:', err.message);
+      process.exit(1);
+    });
 }
 
 export default app;

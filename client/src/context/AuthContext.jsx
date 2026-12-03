@@ -34,8 +34,9 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await api.getDemoUsers();
       setDemoUsers(res.demo_users || []);
-    } catch (err) {
-      console.error('Failed to load demo personas', err);
+    } catch {
+      // Disabled in production or unavailable
+      setDemoUsers([]);
     }
   };
 
@@ -105,6 +106,19 @@ export const AuthProvider = ({ children }) => {
     setUnreadCount(0);
   };
 
+  const switchOrganisation = async (organisationId) => {
+    setLoading(true);
+    try {
+      const res = await api.switchOrganisation(organisationId);
+      setAuthToken(res.token);
+      setUser(res.user);
+      await fetchUnreadCount();
+      return res.user;
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -115,6 +129,7 @@ export const AuthProvider = ({ children }) => {
         refreshUser: fetchCurrentUser,
         refreshNotifications: fetchUnreadCount,
         switchDemoUser,
+        switchOrganisation,
         login,
         register,
         logout

@@ -9,7 +9,9 @@
     "dev": "node --watch src/index.js",
     "test": "node --test test/*.test.js",
     "prisma:validate": "prisma validate",
-    "prisma:generate": "prisma generate"
+    "prisma:generate": "prisma generate",
+    "prisma:deploy": "prisma migrate deploy",
+    "db:seed": "node prisma/seed_safe.js"
   },
   "dependencies": {
     "@prisma/client": "5.22.0",

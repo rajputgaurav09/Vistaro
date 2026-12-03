@@ -2,226 +2,288 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
-import { db } from '../db/database.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { prisma } from '../db/prisma.js';
+import { authenticateToken, loadUserContext } from '../middleware/auth.js';
 import { validateRequest, registerSchema, loginSchema } from '../middleware/validate.js';
+import { mapVendorProfile, toOrgTypeEnum } from '../db/mappers.js';
 
 const router = express.Router();
 
-// Helper to set HTTP-only cookie
-const setAuthCookie = (res, token) => {
-  res.cookie('vistaro_token', token, {
+const getCookieOptions = () => {
+  const isProd = CONFIG.NODE_ENV === 'production';
+  return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000
-  });
+  };
 };
 
-// Helper to issue JWT
-const createToken = (user) => {
+const setAuthCookie = (res, token) => {
+  res.cookie('vistaro_token', token, getCookieOptions());
+};
+
+const createToken = (userCtx) => {
   return jwt.sign(
     {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      organisation_id: user.organisation_id
+      id: userCtx.id,
+      email: userCtx.email,
+      role: userCtx.role,
+      organisation_id: userCtx.organisation_id
     },
     CONFIG.JWT_SECRET,
     { expiresIn: CONFIG.JWT_EXPIRES_IN }
   );
 };
 
-// GET /api/v1/auth/demo-users - Pre-seeded demo personas for easy testing
-router.get('/demo-users', (req, res) => {
-  const users = db.get('users').map(u => ({
-    id: u.id,
-    name: u.name,
-    email: u.email,
-    role: u.role,
-    title: u.title,
-    organisation_id: u.organisation_id,
-    organisation_name: db.findById('organisations', u.organisation_id)?.name || ''
-  }));
-  res.json({ demo_users: users });
+// GET /api/v1/auth/demo-users - Pre-seeded demo personas (disabled in production)
+router.get('/demo-users', async (req, res, next) => {
+  if (CONFIG.NODE_ENV === 'production') {
+    return res.status(403).json({ error: 'Demo personas are disabled in production.' });
+  }
+  try {
+    const users = await prisma.user.findMany({
+      where: {
+        email: {
+          in: [
+            'buyer@delhi-tech.edu',
+            'events@zenithsummit.org',
+            'contact@apexaudio.com',
+            'orders@royalfeast.in',
+            'hello@starlightmedia.com',
+            'festhead@pulsecampus.org',
+            'admin@vistaro.com'
+          ]
+        }
+      },
+      include: {
+        organisation: true,
+        memberships: { include: { org: true } }
+      },
+      orderBy: { createdAt: 'asc' }
+    });
+
+    const mapped = await Promise.all(users.map(u => loadUserContext(u.id)));
+    res.json({
+      demo_users: mapped.filter(Boolean).map(u => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        title: u.title,
+        organisation_id: u.organisation_id,
+        organisation_name: u.organisation?.name || ''
+      }))
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-// POST /api/v1/auth/switch-demo - Switch active session immediately to any demo user
-router.post('/switch-demo', (req, res) => {
-  const { userId } = req.body;
-  const user = db.findById('users', userId);
-  if (!user) {
-    return res.status(404).json({ error: 'Demo user not found' });
+// POST /api/v1/auth/switch-demo - Switch active session immediately in dev/test only
+router.post('/switch-demo', async (req, res, next) => {
+  if (CONFIG.NODE_ENV === 'production') {
+    return res.status(403).json({ error: 'Demo role switching is disabled in production.' });
   }
-
-  const token = createToken(user);
-  setAuthCookie(res, token);
-  const org = db.findById('organisations', user.organisation_id);
-
-  res.json({
-    message: `Logged in as ${user.name} (${user.role})`,
-    token,
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      organisation_id: user.organisation_id,
-      title: user.title,
-      phone: user.phone,
-      organisation: org
+  try {
+    const { userId } = req.body;
+    const userCtx = await loadUserContext(userId);
+    if (!userCtx) {
+      return res.status(404).json({ error: 'Demo user not found' });
     }
-  });
+
+    const token = createToken(userCtx);
+    setAuthCookie(res, token);
+
+    res.json({
+      message: `Logged in as ${userCtx.name} (${userCtx.role})`,
+      token,
+      user: userCtx
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/auth/register
-router.post('/register', async (req, res) => {
+router.post('/register', validateRequest(registerSchema), async (req, res, next) => {
   try {
-    const { name, email, password, role, organisationName, organisationType, phone, title } = req.body;
+    const { name, email, password, role, organisationName, organisationType, phone, title } = req.validatedBody;
+    const normalizedEmail = email.toLowerCase().trim();
 
-    if (!email || !password || !name || !role) {
-      return res.status(400).json({ error: 'Name, email, password, and role are required' });
-    }
-
-    const existing = db.findOne('users', u => u.email.toLowerCase() === email.toLowerCase());
+    const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existing) {
       return res.status(400).json({ error: 'An account with this email already exists' });
     }
 
-    // Create organisation if provided or required
-    let orgId = null;
-    if (organisationName) {
-      const newOrg = db.insert('organisations', {
-        name: organisationName,
-        type: organisationType || role,
-        verified: false,
-        created_at: new Date().toISOString()
-      });
-      orgId = newOrg.id;
+    const salt = await bcrypt.genSalt(12);
+    const passwordHash = await bcrypt.hash(password, salt);
+    const orgEnumType = toOrgTypeEnum(organisationType || role);
 
-      // If registered as vendor, initialize vendor profile
-      if (role === 'vendor') {
-        db.insert('vendor_profiles', {
-          organisation_id: newOrg.id,
-          business_name: organisationName,
-          tagline: 'Professional Service Provider',
-          service_categories: [],
-          service_areas: [],
-          description: '',
-          capacity: 'Self-reported capacity',
-          experience_years: 1,
-          contact_preferences: { email: true, in_app: true },
-          verified_status: 'Unverified New Partner',
-          rating: 5.0,
-          completed_projects_count: 0
+    const createdUserId = await prisma.$transaction(async (tx) => {
+      let orgId = null;
+      if (organisationName && organisationName.trim()) {
+        const newOrg = await tx.organisation.create({
+          data: {
+            name: organisationName.trim(),
+            type: orgEnumType,
+            verified: false
+          }
+        });
+        orgId = newOrg.id;
+
+        if (role === 'vendor') {
+          await tx.vendorProfile.create({
+            data: {
+              orgId: newOrg.id,
+              businessName: organisationName.trim(),
+              tagline: 'Professional Service Provider',
+              categories: organisationType ? [organisationType] : [],
+              serviceAreas: [],
+              description: '',
+              capacity: 'Self-reported capacity',
+              experience: '1 year',
+              experienceYears: 1,
+              contactPreferences: { email: true, in_app: true },
+              verifiedStatus: 'Unverified New Partner',
+              rating: 5.0,
+              completedProjectsCount: 0,
+              certifications: []
+            }
+          });
+        }
+      }
+
+      const newUser = await tx.user.create({
+        data: {
+          name: name.trim(),
+          email: normalizedEmail,
+          passwordHash,
+          role: 'USER',
+          accountRole: role,
+          organisationId: orgId,
+          phone: phone || '',
+          title: title || ''
+        }
+      });
+
+      if (orgId) {
+        await tx.organisationMember.create({
+          data: {
+            userId: newUser.id,
+            orgId,
+            role: 'OWNER'
+          }
         });
       }
-    }
 
-    const salt = await bcrypt.genSalt(10);
-    const password_hash = await bcrypt.hash(password, salt);
-
-    const newUser = db.insert('users', {
-      name,
-      email: email.toLowerCase(),
-      password_hash,
-      role,
-      organisation_id: orgId,
-      phone: phone || '',
-      title: title || ''
+      return newUser.id;
     });
 
-    const token = createToken(newUser);
+    const userCtx = await loadUserContext(createdUserId);
+    const token = createToken(userCtx);
     setAuthCookie(res, token);
-    const org = orgId ? db.findById('organisations', orgId) : null;
 
     res.status(201).json({
       message: 'Account created successfully',
       token,
-      user: {
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        role: newUser.role,
-        organisation: org
-      }
+      user: userCtx
     });
   } catch (err) {
-    console.error('Registration error:', err);
-    res.status(500).json({ error: 'Server error during registration' });
+    next(err);
   }
 });
 
 // POST /api/v1/auth/login
-router.post('/login', async (req, res) => {
+router.post('/login', validateRequest(loginSchema), async (req, res, next) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
+    const { email, password } = req.validatedBody;
+    const normalizedEmail = email.toLowerCase().trim();
 
-    const user = db.findOne('users', u => u.email.toLowerCase() === email.toLowerCase());
+    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (!user) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password_hash);
+    const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const token = createToken(user);
+    const userCtx = await loadUserContext(user.id);
+    const token = createToken(userCtx);
     setAuthCookie(res, token);
-    const org = user.organisation_id ? db.findById('organisations', user.organisation_id) : null;
 
     res.json({
       token,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        organisation_id: user.organisation_id,
-        title: user.title,
-        phone: user.phone,
-        organisation: org
-      }
+      user: userCtx
     });
   } catch (err) {
-    console.error('Login error:', err);
-    res.status(500).json({ error: 'Server error during login' });
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/switch-organisation - Switch between authorised vendor/institution workspaces
+router.post('/switch-organisation', authenticateToken, async (req, res, next) => {
+  try {
+    const { organisation_id } = req.body;
+    if (!organisation_id) {
+      return res.status(400).json({ error: 'organisation_id is required' });
+    }
+
+    const membership = await prisma.organisationMember.findUnique({
+      where: {
+        userId_orgId: {
+          userId: req.user.id,
+          orgId: organisation_id
+        }
+      }
+    });
+
+    if (!membership && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'You are not a member of the requested organisation.' });
+    }
+
+    const userCtx = await loadUserContext(req.user.id, organisation_id);
+    const token = createToken(userCtx);
+    setAuthCookie(res, token);
+
+    res.json({
+      message: `Switched active workspace to ${userCtx.organisation?.name || organisation_id}`,
+      token,
+      user: userCtx
+    });
+  } catch (err) {
+    next(err);
   }
 });
 
 // GET /api/v1/auth/me
-router.get('/me', authenticateToken, (req, res) => {
-  const user = db.findById('users', req.user.id);
-  if (!user) {
-    return res.status(404).json({ error: 'User not found' });
-  }
-
-  const org = user.organisation_id ? db.findById('organisations', user.organisation_id) : null;
-  const vendorProfile = user.role === 'vendor' && user.organisation_id
-    ? db.findOne('vendor_profiles', vp => vp.organisation_id === user.organisation_id)
-    : null;
-
-  res.json({
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      title: user.title,
-      phone: user.phone,
-      organisation: org,
-      vendor_profile: vendorProfile
+router.get('/me', authenticateToken, async (req, res, next) => {
+  try {
+    let vendorProfile = null;
+    if (req.user.role === 'vendor' && req.user.organisation_id) {
+      const vp = await prisma.vendorProfile.findUnique({
+        where: { orgId: req.user.organisation_id }
+      });
+      if (vp) vendorProfile = mapVendorProfile(vp, req.user.organisation);
     }
-  });
+
+    res.json({
+      user: {
+        ...req.user,
+        vendor_profile: vendorProfile
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/auth/logout
 router.post('/logout', (req, res) => {
-  res.clearCookie('vistaro_token');
+  const { httpOnly, secure, sameSite } = getCookieOptions();
+  res.clearCookie('vistaro_token', { httpOnly, secure, sameSite });
   res.json({ message: 'Logged out successfully' });
 });
 

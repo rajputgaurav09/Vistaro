@@ -1,48 +1,87 @@
 import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
-import { db } from '../db/database.js';
+import { prisma } from '../db/prisma.js';
+import { mapOrganisation, resolveUserRole } from '../db/mappers.js';
 
-export const authenticateToken = (req, res, next) => {
+export async function loadUserContext(userId, preferredOrgId = null) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    include: {
+      organisation: true,
+      memberships: {
+        include: { org: true },
+        orderBy: { joinedAt: 'asc' }
+      }
+    }
+  });
+  if (!user) return null;
+
+  let activeOrg = null;
+  if (preferredOrgId) {
+    const member = user.memberships.find(m => m.orgId === preferredOrgId);
+    if (member) {
+      activeOrg = member.org;
+    } else if (user.organisation && user.organisation.id === preferredOrgId) {
+      activeOrg = user.organisation;
+    }
+  }
+  if (!activeOrg) {
+    activeOrg = user.organisation || user.memberships[0]?.org || null;
+  }
+
+  const resolvedRole = resolveUserRole(user, activeOrg);
+  const memberships = user.memberships.map(m => ({
+    id: m.id,
+    role: String(m.role).toLowerCase(),
+    organisation_id: m.orgId,
+    organisation: mapOrganisation(m.org)
+  }));
+
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: resolvedRole,
+    organisation_id: activeOrg?.id || user.organisationId || null,
+    title: user.title || '',
+    phone: user.phone || '',
+    organisation: mapOrganisation(activeOrg),
+    memberships
+  };
+}
+
+const extractToken = (req) => {
   const authHeader = req.headers['authorization'];
   let token = authHeader && authHeader.split(' ')[1];
   if (!token && req.cookies) {
     token = req.cookies.vistaro_token || req.cookies.token;
   }
+  return token || null;
+};
 
+export const authenticateToken = async (req, res, next) => {
+  const token = extractToken(req);
   if (!token) {
     return res.status(401).json({ error: 'Authentication token required' });
   }
 
   try {
     const decoded = jwt.verify(token, CONFIG.JWT_SECRET);
-    const user = db.findById('users', decoded.id);
+    const userCtx = await loadUserContext(decoded.id, decoded.organisation_id);
 
-    if (!user) {
+    if (!userCtx) {
       return res.status(401).json({ error: 'User account no longer exists' });
     }
 
-    req.user = {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      organisation_id: user.organisation_id,
-      title: user.title,
-      phone: user.phone
-    };
+    req.user = userCtx;
     next();
   } catch (err) {
     return res.status(403).json({ error: 'Invalid or expired session token' });
   }
 };
 
-export const optionalAuth = (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  let token = authHeader && authHeader.split(' ')[1];
-  if (!token && req.cookies) {
-    token = req.cookies.vistaro_token || req.cookies.token;
-  }
-
+export const optionalAuth = async (req, res, next) => {
+  const token = extractToken(req);
   if (!token) {
     req.user = null;
     return next();
@@ -50,19 +89,8 @@ export const optionalAuth = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, CONFIG.JWT_SECRET);
-    const user = db.findById('users', decoded.id);
-    if (user) {
-      req.user = {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        organisation_id: user.organisation_id,
-        title: user.title,
-        phone: user.phone
-      };
-    }
-  } catch (err) {
+    req.user = await loadUserContext(decoded.id, decoded.organisation_id);
+  } catch {
     req.user = null;
   }
   next();
@@ -75,7 +103,7 @@ export const requireRole = (allowedRoles) => {
     }
 
     if (req.user.role === 'admin') {
-      return next(); // Admins have oversight across domains
+      return next();
     }
 
     if (!allowedRoles.includes(req.user.role)) {
@@ -88,16 +116,17 @@ export const requireRole = (allowedRoles) => {
   };
 };
 
-export const logAudit = (actorId, actorName, action, entityType, entityId, metadata = {}) => {
+export const logAudit = async (actorId, actorName, action, entityType, entityId, metadata = {}) => {
   try {
-    db.insert('audit_logs', {
-      actor_id: actorId,
-      actor_name: actorName,
-      action,
-      entity_type: entityType,
-      entity_id: entityId,
-      metadata,
-      timestamp: new Date().toISOString()
+    await prisma.auditLog.create({
+      data: {
+        actorId: actorId || 'system',
+        actorName: actorName || null,
+        action,
+        entity: entityType,
+        entityId,
+        metadata
+      }
     });
   } catch (err) {
     console.error('Audit logging error:', err);

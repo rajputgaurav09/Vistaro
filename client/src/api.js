@@ -1,4 +1,4 @@
-const API_BASE = '/api/v1';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
 export const getAuthToken = () => localStorage.getItem('vistaro_token');
 export const setAuthToken = (token) => {
@@ -15,6 +15,7 @@ export async function apiRequest(endpoint, options = {}) {
   };
 
   const response = await fetch(`${API_BASE}${endpoint}`, {
+    credentials: 'include',
     ...options,
     headers
   });
@@ -40,8 +41,10 @@ export const api = {
   register: (payload) => apiRequest('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   logout: () => apiRequest('/auth/logout', { method: 'POST' }),
   getMe: () => apiRequest('/auth/me'),
+  switchOrganisation: (organisation_id) => apiRequest('/auth/switch-organisation', { method: 'POST', body: JSON.stringify({ organisation_id }) }),
 
   // Opportunities
+  getCategories: () => apiRequest('/opportunities/meta/categories'),
   getOpportunities: (params = {}) => {
     const query = new URLSearchParams(params).toString();
     return apiRequest(`/opportunities${query ? `?${query}` : ''}`);
@@ -81,6 +84,7 @@ export const api = {
 
   getReadiness: (oppId) => apiRequest(`/readiness/opportunity/${oppId}`),
   updateReadiness: (oppId, checklist_items) => apiRequest(`/readiness/opportunity/${oppId}`, { method: 'POST', body: JSON.stringify({ checklist_items }) }),
+  updateReadinessItem: (oppId, req_id, status) => apiRequest(`/readiness/opportunity/${oppId}/item`, { method: 'PATCH', body: JSON.stringify({ req_id, status }) }),
 
   // Buyer Enquiries
   getEnquiries: () => apiRequest('/enquiries'),

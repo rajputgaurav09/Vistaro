@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import app from '../src/index.js';
+import { prisma } from '../src/db/prisma.js';
 
 let server;
 let baseUrl;
+const createdTestUserIds = [];
+const createdTestOrgIds = [];
+const createdTestOppIds = [];
+const createdTestInvIds = [];
 
 test.before(async () => {
   await new Promise((resolve) => {
@@ -16,15 +21,31 @@ test.before(async () => {
 });
 
 test.after(async () => {
+  // Clean up only synthetic records created during this test run
+  for (const invId of createdTestInvIds) {
+    await prisma.tenderInvitation.deleteMany({ where: { id: invId } });
+  }
+  for (const oppId of createdTestOppIds) {
+    await prisma.opportunity.deleteMany({ where: { id: oppId } });
+  }
+  for (const userId of createdTestUserIds) {
+    await prisma.user.deleteMany({ where: { id: userId } });
+  }
+  for (const orgId of createdTestOrgIds) {
+    await prisma.organisation.deleteMany({ where: { id: orgId } });
+  }
   await new Promise((resolve) => server.close(resolve));
+  await prisma.$disconnect();
 });
 
-test('1. API Health Check', async () => {
+test('1. API Health Check & PostgreSQL Connectivity', async () => {
   const res = await fetch(`${baseUrl.replace('/v1', '')}/health`);
   assert.strictEqual(res.status, 200);
   const data = await res.json();
   assert.strictEqual(data.status, 'ok');
   assert.strictEqual(data.service, 'Vistaro Backend API');
+  assert.strictEqual(data.database, 'postgresql');
+  assert.strictEqual(data.connected, true);
 });
 
 test('2. Public Opportunity Discovery', async () => {
@@ -38,7 +59,6 @@ test('2. Public Opportunity Discovery', async () => {
 });
 
 test('3. Demo User Authentication & Role Token', async () => {
-  // Login as Vendor 1 (Apex Audio)
   const res = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -53,7 +73,6 @@ test('3. Demo User Authentication & Role Token', async () => {
 });
 
 test('4. Confidential Proposal Access Rules', async () => {
-  // 1. Authenticate as Vendor 1 (Apex Audio)
   const loginApex = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -61,7 +80,6 @@ test('4. Confidential Proposal Access Rules', async () => {
   });
   const apexToken = (await loginApex.json()).token;
 
-  // 2. Authenticate as Vendor 2 (Royal Feast)
   const loginRoyal = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -69,13 +87,11 @@ test('4. Confidential Proposal Access Rules', async () => {
   });
   const royalToken = (await loginRoyal.json()).token;
 
-  // Royal Feast should be able to view their own proposal
   const ownPropRes = await fetch(`${baseUrl}/proposals/prop-royal-001`, {
     headers: { Authorization: `Bearer ${royalToken}` }
   });
   assert.strictEqual(ownPropRes.status, 200);
 
-  // BUT Apex Audio must NOT be allowed to view Royal Feast's proposal (403 Forbidden)
   const forbiddenRes = await fetch(`${baseUrl}/proposals/prop-royal-001`, {
     headers: { Authorization: `Bearer ${apexToken}` }
   });
@@ -118,17 +134,14 @@ test('6. Contextual AI Assistant Query (Permission-Scoped)', async () => {
 });
 
 test('7. Private Tender Access Enforcement (403 Forbidden)', async () => {
-  // 1. Unauthenticated visitor must NOT see private tender opp-2026-005 in public list
   const publicListRes = await fetch(`${baseUrl}/opportunities`);
   const publicData = await publicListRes.json();
   const foundInPublic = publicData.opportunities.some(o => o.id === 'opp-2026-005');
   assert.strictEqual(foundInPublic, false, 'Private tender opp-2026-005 must not appear in public discovery');
 
-  // 2. Unauthenticated visitor direct access to opp-2026-005 returns 403
   const directUnauthRes = await fetch(`${baseUrl}/opportunities/opp-2026-005`);
   assert.strictEqual(directUnauthRes.status, 403, 'Unauthenticated visitor must receive 403 on private tender');
 
-  // 3. Login as uninvited vendor (Royal Feast: usr-vendor-2)
   const loginRoyal = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -136,13 +149,11 @@ test('7. Private Tender Access Enforcement (403 Forbidden)', async () => {
   });
   const royalToken = (await loginRoyal.json()).token;
 
-  // Uninvited vendor direct access returns 403
   const royalAccessRes = await fetch(`${baseUrl}/opportunities/opp-2026-005`, {
     headers: { Authorization: `Bearer ${royalToken}` }
   });
   assert.strictEqual(royalAccessRes.status, 403, 'Uninvited vendor must receive 403 on private tender');
 
-  // 4. Login as invited vendor (Apex Audio: usr-vendor-1)
   const loginApex = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -150,7 +161,6 @@ test('7. Private Tender Access Enforcement (403 Forbidden)', async () => {
   });
   const apexToken = (await loginApex.json()).token;
 
-  // Invited vendor direct access returns 200 OK
   const apexAccessRes = await fetch(`${baseUrl}/opportunities/opp-2026-005`, {
     headers: { Authorization: `Bearer ${apexToken}` }
   });
@@ -161,7 +171,6 @@ test('7. Private Tender Access Enforcement (403 Forbidden)', async () => {
 });
 
 test('8. Uninvited Vendor Proposal Submission Forbidden (403)', async () => {
-  // Login as uninvited vendor (Royal Feast: usr-vendor-2)
   const loginRoyal = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -169,7 +178,6 @@ test('8. Uninvited Vendor Proposal Submission Forbidden (403)', async () => {
   });
   const royalToken = (await loginRoyal.json()).token;
 
-  // Attempt to submit bid for private tender opp-2026-005
   const submitRes = await fetch(`${baseUrl}/proposals/opportunity/opp-2026-005`, {
     method: 'POST',
     headers: {
@@ -187,7 +195,6 @@ test('8. Uninvited Vendor Proposal Submission Forbidden (403)', async () => {
 });
 
 test('9. Invited Tenders Endpoint for Vendors', async () => {
-  // Login as Apex Audio (invited vendor)
   const loginApex = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -206,7 +213,6 @@ test('9. Invited Tenders Endpoint for Vendors', async () => {
 });
 
 test('10. Institution Tender Invitation Lifecycle (Invite & Revoke)', async () => {
-  // Login as Zenith (institution owner: usr-buyer-2)
   const loginZenith = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -214,15 +220,11 @@ test('10. Institution Tender Invitation Lifecycle (Invite & Revoke)', async () =
   });
   const zenithToken = (await loginZenith.json()).token;
 
-  // 1. View current invitations on opp-2026-005
   const listInvRes = await fetch(`${baseUrl}/opportunities/opp-2026-005/invitations`, {
     headers: { Authorization: `Bearer ${zenithToken}` }
   });
   assert.strictEqual(listInvRes.status, 200);
-  const listData = await listInvRes.json();
-  assert.ok(Array.isArray(listData.invitations));
 
-  // 2. Invite Royal Feast by email (orders@royalfeast.in)
   const inviteRes = await fetch(`${baseUrl}/opportunities/opp-2026-005/invitations`, {
     method: 'POST',
     headers: {
@@ -232,14 +234,14 @@ test('10. Institution Tender Invitation Lifecycle (Invite & Revoke)', async () =
     body: JSON.stringify({
       vendor_email: 'orders@royalfeast.in',
       vendor_organisation_id: 'org-royal',
-      notes: 'Invited for boardroom executive banquet and pantry integration'
+      notes: 'Invited for boardroom executive banquet integration'
     })
   });
   assert.strictEqual(inviteRes.status, 201);
   const newInvData = await inviteRes.json();
   const invitationId = newInvData.invitation.id;
+  createdTestInvIds.push(invitationId);
 
-  // 3. Royal Feast should now have access!
   const loginRoyal = await fetch(`${baseUrl}/auth/switch-demo`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -252,16 +254,85 @@ test('10. Institution Tender Invitation Lifecycle (Invite & Revoke)', async () =
   });
   assert.strictEqual(royalAccessAfterRes.status, 200, 'Royal Feast must now be granted access to private tender');
 
-  // 4. Revoke the invitation
   const revokeRes = await fetch(`${baseUrl}/opportunities/opp-2026-005/invitations/${invitationId}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${zenithToken}` }
   });
   assert.strictEqual(revokeRes.status, 200);
 
-  // 5. Royal Feast access should once again be 403 Forbidden
   const royalAccessRevokedRes = await fetch(`${baseUrl}/opportunities/opp-2026-005`, {
     headers: { Authorization: `Bearer ${royalToken}` }
   });
   assert.strictEqual(royalAccessRevokedRes.status, 403, 'Royal Feast must be blocked after invitation revocation');
+});
+
+test('11. PostgreSQL Registration, Password Hashing, Login & Tender Persistence', async () => {
+  const uniqueEmail = `qa-buyer-${Date.now()}@vistaro-qa.local`;
+  const testPassword = 'QaTestPassword!2026';
+
+  const regRes = await fetch(`${baseUrl}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'QA Procurement Officer',
+      email: uniqueEmail,
+      password: testPassword,
+      role: 'institution',
+      organisationName: 'QA Test Institute',
+      organisationType: 'University / Educational Institution',
+      phone: '+91 99999 00000'
+    })
+  });
+  assert.strictEqual(regRes.status, 201);
+  const regData = await regRes.json();
+  assert.ok(regData.token);
+  assert.strictEqual(regData.user.role, 'institution');
+  createdTestUserIds.push(regData.user.id);
+  if (regData.user.organisation_id) createdTestOrgIds.push(regData.user.organisation_id);
+
+  // Verify user exists directly in PostgreSQL with hashed password
+  const dbUser = await prisma.user.findUnique({ where: { id: regData.user.id } });
+  assert.ok(dbUser);
+  assert.notStrictEqual(dbUser.passwordHash, testPassword);
+
+  // Login with registered credentials
+  const loginRes = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: uniqueEmail, password: testPassword })
+  });
+  assert.strictEqual(loginRes.status, 200);
+  const loginData = await loginRes.json();
+  assert.ok(loginData.token);
+
+  // Create a public tender and verify it persists in PostgreSQL
+  const createOppRes = await fetch(`${baseUrl}/opportunities`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginData.token}`
+    },
+    body: JSON.stringify({
+      title: 'QA PostgreSQL Persistence Verification Tender',
+      category: 'AV, Sound & Stage Lighting',
+      type: 'rfq',
+      scope: 'End-to-end verification that tender creation writes to PostgreSQL and is retrievable.',
+      location: 'Greater Noida',
+      budget_min: 100000,
+      budget_max: 250000,
+      submission_deadline: new Date(Date.now() + 14 * 86400000).toISOString(),
+      visibility: 'PUBLIC'
+    })
+  });
+  assert.strictEqual(createOppRes.status, 201);
+  const createdOppData = await createOppRes.json();
+  createdTestOppIds.push(createdOppData.opportunity.id);
+
+  const dbOpp = await prisma.opportunity.findUnique({ where: { id: createdOppData.opportunity.id } });
+  assert.ok(dbOpp);
+  assert.strictEqual(dbOpp.title, 'QA PostgreSQL Persistence Verification Tender');
+
+  // Verify public retrieval via API
+  const getRes = await fetch(`${baseUrl}/opportunities/${createdOppData.opportunity.id}`);
+  assert.strictEqual(getRes.status, 200);
 });

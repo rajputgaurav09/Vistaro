@@ -278,24 +278,26 @@ export const LoginRegister = ({ onComplete }) => {
         </div>
       </div>
 
-      {/* Developer Testing Quick Logins - subtle and non-intrusive */}
-      <div className="bg-[#1A1A1A] border border-[#2E2E2E] rounded-xl p-4 space-y-2.5">
-        <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A] flex items-center gap-1.5">
-          <span>Developer / QA Evaluation Accounts:</span>
+      {/* Developer Testing Quick Logins - rendered only when dev demo users are enabled */}
+      {demoUsers.length > 0 && (
+        <div className="bg-[#1A1A1A] border border-[#2E2E2E] rounded-xl p-4 space-y-2.5">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A] flex items-center gap-1.5">
+            <span>Developer / QA Evaluation Accounts:</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            {demoUsers.slice(0, 4).map(p => (
+              <button
+                key={p.id}
+                onClick={() => handleDemoSelect(p.id)}
+                className="p-2.5 rounded-lg bg-[#242424] hover:bg-[#2A2A2A] text-left border border-[#333333] transition-colors cursor-pointer"
+              >
+                <div className="font-medium text-white truncate text-xs">{p.name}</div>
+                <div className="text-[10px] text-[#A1A1AA] font-mono capitalize">{p.role}</div>
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-          {demoUsers.slice(0, 4).map(p => (
-            <button
-              key={p.id}
-              onClick={() => handleDemoSelect(p.id)}
-              className="p-2.5 rounded-lg bg-[#242424] hover:bg-[#2A2A2A] text-left border border-[#333333] transition-colors cursor-pointer"
-            >
-              <div className="font-medium text-white truncate text-xs">{p.name}</div>
-              <div className="text-[10px] text-[#A1A1AA] font-mono capitalize">{p.role}</div>
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
     </div>
   );
 };

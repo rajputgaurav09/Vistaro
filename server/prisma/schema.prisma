@@ -7,351 +7,413 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum OrgType {
+  VENDOR
+  INSTITUTION
+  CUSTOMER
+  ADMIN
+}
+
+enum OrgRole {
+  OWNER
+  MEMBER
+}
+
+enum OppStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+  UNDER_REVIEW
+  AWARDED
+}
+
+enum OppType {
+  TENDER
+  RFP
+  RFQ
+  VENDOR_ENQUIRY
+  EVENT_REQUIREMENT
+  SERVICE_REQUEST
+}
+
+enum SystemRole {
+  USER
+  ADMIN
+}
+
 model User {
-  id                      String            @id @default(uuid())
-  email                   String            @unique
-  passwordHash            String            @map("password_hash")
+  id                      String               @id @default(cuid())
+  email                   String               @unique
   name                    String
-  role                    String            @default("vendor") // 'vendor', 'institution', 'service_customer', 'admin'
+  passwordHash            String
+  role                    SystemRole           @default(USER)
+  accountRole             String?
   phone                   String?
   title                   String?
-  organisationId          String?           @map("organisation_id")
-  organisation            Organisation?     @relation(fields: [organisationId], references: [id])
-  organisationMembers     OrganisationMember[]
+  organisationId          String?
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @default(now()) @updatedAt
+
+  organisation            Organisation?        @relation("UserPrimaryOrg", fields: [organisationId], references: [id])
+  memberships             OrganisationMember[]
+  saved                   SavedOpportunity[]
   proposals               Proposal[]
-  enquiriesSent           VendorEnquiry[]   @relation("EnquirySender")
+  enquiriesSent           VendorEnquiry[]      @relation("EnquirySender")
   tasks                   Task[]
   notifications           Notification[]
-  serviceRequests         ServiceRequest[]  @relation("CustomerServiceRequests")
-  assignedServiceRequests ServiceRequest[]  @relation("AssignedAdminRequests")
-  savedOpportunities      SavedOpportunity[]
-  createdAt               DateTime          @default(now()) @map("created_at")
-  updatedAt               DateTime          @updatedAt @map("updated_at")
-
-  @@map("users")
+  serviceRequests         ServiceRequest[]     @relation("CustomerServiceRequests")
+  assignedServiceRequests ServiceRequest[]     @relation("AssignedAdminRequests")
+  aiConversations         AIConversation[]
 }
 
 model Organisation {
-  id                 String               @id @default(uuid())
+  id                 String               @id @default(cuid())
   name               String
-  type               String               @default("vendor") // 'vendor', 'institution', 'customer', 'admin'
-  registrationNumber String?              @map("registration_number")
+  type               OrgType
+  registrationNumber String?
   address            String?
   city               String?
   state              String?
   website            String?
   logo               String?
   verified           Boolean              @default(false)
-  users              User[]
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @default(now()) @updatedAt
+
+  primaryUsers       User[]               @relation("UserPrimaryOrg")
   members            OrganisationMember[]
-  vendorProfile      VendorProfile?
   opportunities      Opportunity[]
+  vendorProfile      VendorProfile?
   proposals          Proposal[]
   enquiriesReceived  VendorEnquiry[]      @relation("EnquiryVendorOrg")
   invitedTenders     TenderInvitation[]   @relation("InvitedVendorOrg")
-  createdAt          DateTime             @default(now()) @map("created_at")
-  updatedAt          DateTime             @updatedAt @map("updated_at")
-
-  @@map("organisations")
 }
 
 model OrganisationMember {
-  id             String       @id @default(uuid())
-  userId         String       @map("user_id")
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organisationId String       @map("organisation_id")
-  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
-  role           String       @default("member")
-  joinedAt       DateTime     @default(now()) @map("joined_at")
+  id       String       @id @default(cuid())
+  userId   String
+  orgId    String
+  role     OrgRole      @default(OWNER)
+  joinedAt DateTime     @default(now())
+  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  org      Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@map("organisation_members")
+  @@unique([userId, orgId])
 }
 
 model VendorProfile {
-  id                     String                @id @default(uuid())
-  organisationId         String                @unique @map("organisation_id")
-  organisation           Organisation          @relation(fields: [organisationId], references: [id], onDelete: Cascade)
-  businessName           String                @map("business_name")
+  id                     String                @id @default(cuid())
+  orgId                  String                @unique
+  businessName           String                @default("")
   tagline                String?
-  serviceCategories      String[]              @map("service_categories")
-  serviceAreas           String[]              @map("service_areas")
-  description            String?
-  capacity               String?
-  experienceYears        Int                   @default(1) @map("experience_years")
-  contactPreferences     Json?                 @map("contact_preferences")
-  verifiedStatus         String                @default("Unverified") @map("verified_status")
+  description            String                @default("")
+  categories             String[]
+  serviceAreas           String[]
+  capacity               String                @default("")
+  experience             String                @default("")
+  experienceYears        Int                   @default(1)
+  contactPreferences     Json?
+  verifiedStatus         String                @default("Unverified")
   rating                 Float                 @default(5.0)
-  completedProjectsCount Int                   @default(0) @map("completed_projects_count")
-  certifications         String[]
-  portfolioItems         VendorPortfolioItem[]
-  createdAt              DateTime              @default(now()) @map("created_at")
-  updatedAt              DateTime              @updatedAt @map("updated_at")
+  completedProjectsCount Int                   @default(0)
+  certifications         String[]              @default([])
+  isPublic               Boolean               @default(true)
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
 
-  @@map("vendor_profiles")
+  org                    Organisation          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  portfolioItems         VendorPortfolioItem[]
 }
 
 model VendorPortfolioItem {
-  id              String        @id @default(uuid())
-  vendorProfileId String        @map("vendor_profile_id")
-  vendorProfile   VendorProfile @relation(fields: [vendorProfileId], references: [id], onDelete: Cascade)
+  id              String        @id @default(cuid())
+  vendorProfileId String
   title           String
   category        String
-  clientName      String?       @map("client_name")
+  clientName      String?
   year            String?
   description     String?
-  images          String[]
-  tags            String[]
+  images          String[]      @default([])
+  tags            String[]      @default([])
   link            String?
-  createdAt       DateTime      @default(now()) @map("created_at")
+  createdAt       DateTime      @default(now())
 
-  @@map("vendor_portfolio_items")
+  vendorProfile   VendorProfile @relation(fields: [vendorProfileId], references: [id], onDelete: Cascade)
+}
+
+model OpportunityCategory {
+  id   String @id @default(cuid())
+  name String
+  slug String @unique
 }
 
 model Opportunity {
-  id                 String             @id @default(uuid())
-  organisationId     String             @map("organisation_id")
-  organisation       Organisation       @relation(fields: [organisationId], references: [id])
-  organisationName   String             @map("organisation_name")
-  title              String
-  category           String
-  type               String             @default("tender") // 'tender', 'rfp', 'rfq', 'event_requirement'
-  scope              String
-  quantities         String?
-  location           String
-  budgetMin          Float              @default(0) @map("budget_min")
-  budgetMax          Float              @default(0) @map("budget_max")
-  currency           String             @default("INR")
-  isBudgetDisclosed  Boolean            @default(true) @map("is_budget_disclosed")
-  publishDate        DateTime           @default(now()) @map("publish_date")
-  submissionDeadline DateTime           @map("submission_deadline")
-  eventDate          String?            @map("event_date")
-  requirements       Json?
-  attachments        Json?
-  contactDetails     String?            @map("contact_details")
-  status             String             @default("published") // 'draft', 'published', 'under_review', 'awarded', 'closed'
-  visibility         String             @default("PUBLIC") // 'PUBLIC' or 'PRIVATE'
-  proposalsCount     Int                @default(0) @map("proposals_count")
-  proposals          Proposal[]
-  savedBy            SavedOpportunity[]
-  invitations        TenderInvitation[]
-  createdAt          DateTime           @default(now()) @map("created_at")
-  updatedAt          DateTime           @updatedAt @map("updated_at")
+  id                String             @id @default(cuid())
+  orgId             String
+  organisationName  String             @default("")
+  type              OppType
+  title             String
+  category          String
+  scope             String
+  quantities        String?
+  requirements      String             @default("")
+  location          String
+  budgetMin         Int?
+  budgetMax         Int?
+  currency          String             @default("INR")
+  isBudgetDisclosed Boolean            @default(true)
+  publishDate       DateTime           @default(now())
+  deadline          DateTime
+  eventDate         String?
+  attachments       Json?
+  contactDetails    String?
+  status            OppStatus          @default(DRAFT)
+  visibility        String             @default("PUBLIC")
+  proposalsCount    Int                @default(0)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
-  @@map("opportunities")
+  org               Organisation       @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  saved             SavedOpportunity[]
+  proposals         Proposal[]
+  invitations       TenderInvitation[]
+
+  @@index([status, category, location])
+  @@index([visibility])
 }
 
 model TenderInvitation {
-  id                   String        @id @default(uuid())
-  opportunityId        String        @map("opportunity_id")
-  opportunity          Opportunity   @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  vendorOrganisationId String?       @map("vendor_organisation_id")
-  vendorOrganisation   Organisation? @relation("InvitedVendorOrg", fields: [vendorOrganisationId], references: [id])
-  vendorEmail          String        @map("vendor_email")
-  status               String        @default("INVITED") // 'INVITED', 'ACCEPTED', 'DECLINED', 'REVOKED'
+  id                   String        @id @default(cuid())
+  opportunityId        String
+  vendorOrganisationId String?
+  invitedEmail         String
+  status               String        @default("INVITED")
+  notes                String?
   token                String?       @unique
-  invitedAt            DateTime      @default(now()) @map("invited_at")
+  invitedAt            DateTime      @default(now())
+  revokedAt            DateTime?
 
-  @@map("tender_invitations")
+  opportunity          Opportunity   @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  vendorOrganisation   Organisation? @relation("InvitedVendorOrg", fields: [vendorOrganisationId], references: [id])
+
+  @@index([opportunityId])
+  @@index([vendorOrganisationId])
+  @@index([invitedEmail])
 }
 
 model SavedOpportunity {
-  id            String      @id @default(uuid())
-  userId        String      @map("user_id")
-  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  opportunityId String      @map("opportunity_id")
-  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  notes         String?
-  savedAt       DateTime    @default(now()) @map("saved_at")
+  userId    String
+  oppId     String
+  notes     String?
+  createdAt DateTime    @default(now())
 
-  @@unique([userId, opportunityId])
-  @@map("saved_opportunities")
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opp       Opportunity @relation(fields: [oppId], references: [id], onDelete: Cascade)
+
+  @@id([userId, oppId])
 }
 
 model Proposal {
-  id                    String        @id @default(uuid())
-  opportunityId         String        @map("opportunity_id")
-  opportunity           Opportunity   @relation(fields: [opportunityId], references: [id])
-  vendorOrganisationId  String        @map("vendor_organisation_id")
-  vendorOrganisation    Organisation  @relation(fields: [vendorOrganisationId], references: [id])
-  vendorUserId          String        @map("vendor_user_id")
-  vendorUser            User          @relation(fields: [vendorUserId], references: [id])
-  vendorName            String        @map("vendor_name")
-  quoteAmount           Float         @map("quote_amount")
-  currency              String        @default("INR")
-  deliveryTimeline      String        @map("delivery_timeline")
-  proposalSummary       String        @map("proposal_summary")
-  breakdown             Json?
-  status                String        @default("SUBMITTED") // 'DRAFT', 'SUBMITTED', 'CLARIFICATION_REQUIRED', 'SHORTLISTED', 'AWARDED', 'NOT_SELECTED', 'WITHDRAWN'
-  readinessScore        Float         @default(90) @map("readiness_score")
-  clarificationThreads  Json?         @map("clarification_threads")
-  institutionNotes      String?       @map("institution_notes")
-  evaluations           Evaluation[]
-  submittedAt           DateTime      @default(now()) @map("submitted_at")
-  createdAt             DateTime      @default(now()) @map("created_at")
-  updatedAt             DateTime      @updatedAt @map("updated_at")
+  id                   String       @id @default(cuid())
+  opportunityId        String
+  vendorOrganisationId String
+  vendorUserId         String
+  vendorName           String
+  quoteAmount          Float
+  currency             String       @default("INR")
+  deliveryTimeline     String
+  proposalSummary      String
+  breakdown            Json?
+  status               String       @default("submitted")
+  readinessScore       Float        @default(90)
+  clarificationThreads Json?
+  institutionNotes     String?
+  decisionReason       String?
+  submittedAt          DateTime     @default(now())
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @default(now()) @updatedAt
 
-  @@map("proposals")
+  opportunity          Opportunity  @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  vendorOrganisation   Organisation @relation(fields: [vendorOrganisationId], references: [id])
+  vendorUser           User         @relation(fields: [vendorUserId], references: [id])
+  evaluations          Evaluation[]
+
+  @@unique([opportunityId, vendorOrganisationId])
 }
 
 model Evaluation {
-  id             String    @id @default(uuid())
-  proposalId     String    @map("proposal_id")
-  proposal       Proposal  @relation(fields: [proposalId], references: [id], onDelete: Cascade)
-  reviewerUserId String    @map("reviewer_user_id")
-  criteriaScores Json      @map("criteria_scores")
-  totalScore     Float     @map("total_score")
+  id             String   @id @default(cuid())
+  proposalId     String
+  reviewerUserId String
+  criteriaScores Json
+  totalScore     Float
   notes          String?
-  status         String    @default("in_review")
-  evaluatedAt    DateTime  @default(now()) @map("evaluated_at")
+  status         String   @default("in_review")
+  evaluatedAt    DateTime @default(now())
 
-  @@map("evaluations")
+  proposal       Proposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
 }
 
 model ReadinessAssessment {
-  id                   String   @id @default(uuid())
-  opportunityId        String   @map("opportunity_id")
-  vendorOrganisationId String   @map("vendor_organisation_id")
-  checklistItems       Json     @map("checklist_items")
-  overallReadinessPct  Int      @default(0) @map("overall_readiness_pct")
-  updatedAt            DateTime @updatedAt @map("updated_at")
+  id                   String   @id @default(cuid())
+  opportunityId        String
+  vendorOrganisationId String
+  checklistItems       Json
+  overallReadinessPct  Int      @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @default(now()) @updatedAt
 
-  @@map("readiness_assessments")
+  @@unique([opportunityId, vendorOrganisationId])
 }
 
 model VendorEnquiry {
-  id                   String       @id @default(uuid())
-  senderOrganisationId String       @map("sender_organisation_id")
-  senderUserId         String       @map("sender_user_id")
-  senderUser           User         @relation("EnquirySender", fields: [senderUserId], references: [id])
-  senderName           String       @map("sender_name")
-  vendorOrganisationId String       @map("vendor_organisation_id")
-  vendorOrganisation   Organisation @relation("EnquiryVendorOrg", fields: [vendorOrganisationId], references: [id])
+  id                   String       @id @default(cuid())
+  senderOrganisationId String
+  senderUserId         String
+  senderName           String
+  vendorOrganisationId String
   subject              String
   message              String
   requirements         String?
-  budgetRange          String?      @map("budget_range")
-  neededBy             String?      @map("needed_by")
+  budgetRange          String?
+  neededBy             String?
   status               String       @default("open")
   responses            Json?
-  createdAt            DateTime     @default(now()) @map("created_at")
-  updatedAt            DateTime     @updatedAt @map("updated_at")
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @default(now()) @updatedAt
 
-  @@map("vendor_enquiries")
+  senderUser           User         @relation("EnquirySender", fields: [senderUserId], references: [id])
+  vendorOrganisation   Organisation @relation("EnquiryVendorOrg", fields: [vendorOrganisationId], references: [id])
 }
 
 model ServiceCatalog {
-  id                String   @id @default(uuid())
+  id                String   @id @default(cuid())
   slug              String   @unique
   name              String
   tagline           String?
   description       String
-  indicativeProcess String[] @map("indicative_process")
-  scopeBoundaries   String[] @map("scope_boundaries")
-  keyFields         String[] @map("key_fields")
+  indicativeProcess String[]
+  scopeBoundaries   String[]
+  keyFields         String[]
   icon              String?
-
-  @@map("service_catalog")
+  accentColor       String?
 }
 
 model ServiceRequest {
-  id               String            @id @default(uuid())
-  customerUserId   String            @map("customer_user_id")
-  customerUser     User              @relation("CustomerServiceRequests", fields: [customerUserId], references: [id])
-  customerName     String            @map("customer_name")
-  customerEmail    String            @map("customer_email")
-  customerPhone    String?           @map("customer_phone")
-  serviceType      String            @map("service_type")
-  serviceSlug      String            @map("service_slug")
-  briefDetails     String            @map("brief_details")
-  targetAudience   String?           @map("target_audience")
-  preferredDates   String?           @map("preferred_dates")
+  id               String             @id @default(cuid())
+  customerUserId   String
+  customerName     String
+  customerEmail    String
+  customerPhone    String?
+  serviceType      String
+  serviceSlug      String
+  briefDetails     String
+  targetAudience   String?
+  preferredDates   String?
   location         String?
-  budgetRange      String?           @map("budget_range")
-  assetsLink       String?           @map("assets_link")
-  additionalNotes  String?           @map("additional_notes")
-  status           String            @default("submitted") // 'submitted', 'under_review', 'more_info_needed', 'quote_sent', 'accepted', 'scheduled', 'completed', 'declined'
-  assignedToUserId String?           @map("assigned_to_user_id")
-  assignedToUser   User?             @relation("AssignedAdminRequests", fields: [assignedToUserId], references: [id])
-  assignedToName   String?           @map("assigned_to_name")
-  adminNotes       String?           @map("admin_notes")
+  budgetRange      String?
+  assetsLink       String?
+  additionalNotes  String?
+  status           String             @default("submitted")
+  assignedToUserId String?
+  assignedToName   String?
+  adminNotes       String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @default(now()) @updatedAt
+
+  customerUser     User               @relation("CustomerServiceRequests", fields: [customerUserId], references: [id])
+  assignedToUser   User?              @relation("AssignedAdminRequests", fields: [assignedToUserId], references: [id])
   quote            ServiceQuote?
   milestones       ServiceMilestone[]
-  createdAt        DateTime          @default(now()) @map("created_at")
-  updatedAt        DateTime          @updatedAt @map("updated_at")
-
-  @@map("service_requests")
 }
 
 model ServiceQuote {
-  id               String         @id @default(uuid())
-  serviceRequestId String         @unique @map("service_request_id")
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  id               String         @id @default(cuid())
+  serviceRequestId String         @unique
   scope            String
   deliverables     String[]
   timeline         String
   exclusions       String?
   price            Float
   currency         String         @default("INR")
-  validityDate     String         @map("validity_date")
-  status           String         @default("sent") // 'sent', 'accepted', 'declined'
-  sentAt           DateTime       @default(now()) @map("sent_at")
-  acceptedAt       DateTime?      @map("accepted_at")
-  declineReason    String?        @map("decline_reason")
+  validityDate     String
+  status           String         @default("sent")
+  sentAt           DateTime       @default(now())
+  acceptedAt       DateTime?
+  declineReason    String?
 
-  @@map("service_quotes")
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
 }
 
 model ServiceMilestone {
-  id               String         @id @default(uuid())
-  serviceRequestId String         @map("service_request_id")
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+  id               String         @id @default(cuid())
+  serviceRequestId String
   title            String
   description      String?
-  dueDate          String?        @map("due_date")
-  status           String         @default("pending") // 'pending', 'in_progress', 'completed'
-  completedAt      DateTime?      @map("completed_at")
+  dueDate          String?
+  status           String         @default("pending")
+  completedAt      DateTime?
 
-  @@map("service_milestones")
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
 }
 
 model Task {
-  id          String   @id @default(uuid())
-  userId      String   @map("user_id")
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id          String   @id @default(cuid())
+  userId      String
   title       String
-  dueDate     DateTime @map("due_date")
-  status      String   @default("todo") // 'todo', 'in_progress', 'completed'
-  priority    String   @default("medium") // 'low', 'medium', 'high', 'urgent'
-  relatedType String?  @map("related_type")
-  relatedId   String?  @map("related_id")
-  createdAt   DateTime @default(now()) @map("created_at")
+  dueDate     DateTime
+  status      String   @default("todo")
+  priority    String   @default("medium")
+  relatedType String?
+  relatedId   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
 
-  @@map("tasks")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Notification {
-  id        String   @id @default(uuid())
-  userId    String   @map("user_id")
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String   @id @default(cuid())
+  userId    String
   title     String
   message   String
-  type      String   // 'tender_invitation', 'proposal', 'clarification', 'status_change', 'service_update', 'deadline'
+  type      String
   read      Boolean  @default(false)
   link      String?
-  createdAt DateTime @default(now()) @map("created_at")
+  createdAt DateTime @default(now())
 
-  @@map("notifications")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model AuditLog {
-  id         String   @id @default(uuid())
-  actorId    String?  @map("actor_id")
-  actorName  String?  @map("actor_name")
-  action     String
-  entityType String   @map("entity_type")
-  entityId   String   @map("entity_id")
-  metadata   Json?
-  timestamp  DateTime @default(now())
+  id        String   @id @default(cuid())
+  actorId   String
+  actorName String?
+  action    String
+  entity    String
+  entityId  String
+  metadata  Json?
+  createdAt DateTime @default(now())
+}
 
-  @@map("audit_logs")
+model AIConversation {
+  id        String      @id @default(cuid())
+  userId    String
+  title     String
+  createdAt DateTime    @default(now())
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  AIMessage[]
+}
+
+model AIMessage {
+  id               String         @id @default(cuid())
+  conversationId   String
+  sender           String
+  content          String
+  references       Json?
+  suggestedActions Json?
+  createdAt        DateTime       @default(now())
+
+  conversation     AIConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 }
