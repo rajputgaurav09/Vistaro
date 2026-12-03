@@ -14,18 +14,49 @@ export async function apiRequest(endpoint, options = {}) {
     ...(options.headers || {})
   };
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    credentials: 'include',
-    ...options,
-    headers
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${endpoint}`, {
+      credentials: 'include',
+      ...options,
+      headers
+    });
+  } catch {
+    const err = new Error('Unable to connect to the Vistaro API server. Please ensure the backend service is running and try again.');
+    err.status = 0;
+    err.code = 'NETWORK_ERROR';
+    throw err;
+  }
 
-  const data = await response.json().catch(() => ({}));
+  let data = {};
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    data = await response.json().catch(() => ({}));
+  } else {
+    const text = await response.text().catch(() => '');
+    if (text && text.trim().startsWith('{')) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = {};
+      }
+    }
+  }
 
   if (!response.ok) {
-    const errorMsg = data.error || `Request failed with status ${response.status}`;
+    let errorMsg = data.error;
+    if (!errorMsg) {
+      if (response.status === 409) {
+        errorMsg = 'An account or record with these details already exists. Please sign in instead.';
+      } else if (response.status >= 500) {
+        errorMsg = 'The Vistaro server or database is currently unreachable. Please check that the backend service is running and try again.';
+      } else {
+        errorMsg = `Unable to complete your request (HTTP ${response.status}). Please verify your input and try again.`;
+      }
+    }
     const err = new Error(errorMsg);
     err.status = response.status;
+    err.code = data.code || null;
     err.data = data;
     throw err;
   }
@@ -42,6 +73,7 @@ export const api = {
   logout: () => apiRequest('/auth/logout', { method: 'POST' }),
   getMe: () => apiRequest('/auth/me'),
   switchOrganisation: (organisation_id) => apiRequest('/auth/switch-organisation', { method: 'POST', body: JSON.stringify({ organisation_id }) }),
+  addOrganisation: (payload) => apiRequest('/auth/organisations', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Opportunities
   getCategories: () => apiRequest('/opportunities/meta/categories'),

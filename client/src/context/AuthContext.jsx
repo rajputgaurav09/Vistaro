@@ -119,6 +119,19 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const addOrganisation = async (payload) => {
+    setLoading(true);
+    try {
+      const res = await api.addOrganisation(payload);
+      setAuthToken(res.token);
+      setUser(res.user);
+      await fetchUnreadCount();
+      return res.user;
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -130,6 +143,7 @@ export const AuthProvider = ({ children }) => {
         refreshNotifications: fetchUnreadCount,
         switchDemoUser,
         switchOrganisation,
+        addOrganisation,
         login,
         register,
         logout

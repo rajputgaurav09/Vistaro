@@ -1,22 +1,60 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
-  Compass,
-  Store,
-  Sparkles,
   Bell,
   CheckSquare,
   LogOut,
-  LogIn,
   Menu,
   X,
   Plus,
-  Briefcase
+  ChevronDown,
+  Building2,
+  Store,
+  Check
 } from 'lucide-react';
 
 export const Navbar = ({ currentView, setCurrentView, openNotifications, openTasks }) => {
-  const { user, logout, unreadCount } = useAuth();
+  const { user, logout, unreadCount, switchOrganisation, addOrganisation } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [addOrgModalOpen, setAddOrgModalOpen] = useState(false);
+  const [newOrgName, setNewOrgName] = useState('');
+  const [newOrgRole, setNewOrgRole] = useState('vendor');
+  const [newOrgCategory, setNewOrgCategory] = useState('AV & Sound Systems');
+  const [orgError, setOrgError] = useState('');
+  const [orgSubmitting, setOrgSubmitting] = useState(false);
+
+  const handleSwitchOrg = async (orgId) => {
+    setWorkspaceMenuOpen(false);
+    if (orgId === user?.organisation_id) return;
+    try {
+      await switchOrganisation(orgId);
+      setCurrentView('dashboard');
+    } catch (err) {
+      console.error('Failed to switch workspace:', err);
+    }
+  };
+
+  const handleAddOrgSubmit = async (e) => {
+    e.preventDefault();
+    if (orgSubmitting) return;
+    setOrgError('');
+    setOrgSubmitting(true);
+    try {
+      await addOrganisation({
+        organisationName: newOrgName.trim(),
+        role: newOrgRole,
+        organisationType: newOrgRole === 'vendor' ? newOrgCategory : 'Institution'
+      });
+      setAddOrgModalOpen(false);
+      setNewOrgName('');
+      setCurrentView('dashboard');
+    } catch (err) {
+      setOrgError(err.message || 'Could not add organisation.');
+    } finally {
+      setOrgSubmitting(false);
+    }
+  };
 
   const getWorkspaceTitle = () => {
     if (!user) return 'Workspace';
@@ -110,13 +148,82 @@ export const Navbar = ({ currentView, setCurrentView, openNotifications, openTas
                   )}
                 </button>
 
-                <div className="flex items-center gap-2.5 pl-3 border-l border-zinc-800">
-                  <div className="text-right hidden sm:block">
-                    <div className="text-xs font-medium text-white leading-tight">{user.name}</div>
-                    <div className="text-[10px] text-zinc-400 truncate max-w-[130px]">
-                      {user.organisation?.name || user.role}
+                <div className="relative flex items-center gap-2.5 pl-3 border-l border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceMenuOpen(!workspaceMenuOpen)}
+                    className="flex items-center gap-2 text-right px-2 py-1 rounded-lg hover:bg-zinc-800 transition-colors cursor-pointer"
+                    title="Switch or add organisation workspace"
+                  >
+                    <div className="hidden sm:block">
+                      <div className="text-xs font-medium text-white leading-tight">{user.name}</div>
+                      <div className="text-[10px] text-zinc-400 truncate max-w-[140px]">
+                        {user.organisation?.name || user.role}
+                      </div>
                     </div>
-                  </div>
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                  </button>
+
+                  {workspaceMenuOpen && (
+                    <div className="absolute right-0 top-12 w-72 rounded-xl bg-[#242424] border border-[#333333] shadow-xl p-2 z-50 space-y-1.5">
+                      <div className="px-2.5 py-1.5 border-b border-[#2E2E2E]">
+                        <div className="text-xs font-medium text-white truncate">{user.name}</div>
+                        <div className="text-[10px] text-[#A1A1AA] truncate">{user.email}</div>
+                      </div>
+
+                      {user.memberships && user.memberships.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="px-2.5 pt-1 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                            Authorised Workspaces
+                          </div>
+                          {user.memberships.map((m) => {
+                            const isActiveOrg = m.organisation_id === user.organisation_id;
+                            const isVendorOrg = m.organisation?.type === 'vendor';
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => handleSwitchOrg(m.organisation_id)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                                  isActiveOrg ? 'bg-[#252818] text-white border border-[#515C1E]' : 'text-zinc-300 hover:bg-[#2E2E2E]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {isVendorOrg ? (
+                                    <Store className="w-3.5 h-3.5 text-[#D8FF45] shrink-0" />
+                                  ) : (
+                                    <Building2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                  )}
+                                  <div className="truncate">
+                                    <div className="font-medium truncate">{m.organisation?.name}</div>
+                                    <div className="text-[10px] text-[#A1A1AA] capitalize">{m.organisation?.type}</div>
+                                  </div>
+                                </div>
+                                {isActiveOrg && <Check className="w-3.5 h-3.5 text-[#D8FF45] shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {user.role !== 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkspaceMenuOpen(false);
+                            setNewOrgRole(user.role === 'vendor' ? 'institution' : 'vendor');
+                            setOrgError('');
+                            setAddOrgModalOpen(true);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[#D8FF45] hover:bg-[#2E2E2E] border-t border-[#2E2E2E] pt-2.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Vendor / Institution Profile</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     onClick={logout}
                     className="p-1.5 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-zinc-800 transition-colors cursor-pointer"
@@ -179,6 +286,109 @@ export const Navbar = ({ currentView, setCurrentView, openNotifications, openTas
           </div>
         )}
       </div>
+
+      {addOrgModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#242424] border border-[#333333] rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#2E2E2E]">
+              <h3 className="text-sm font-semibold text-white">Add Organisation Workspace</h3>
+              <button
+                type="button"
+                onClick={() => setAddOrgModalOpen(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {orgError && (
+              <div className="p-3 rounded-lg bg-[#2D1B1B] border border-[#642B2B] text-[#FCA5A5] text-xs">
+                {orgError}
+              </div>
+            )}
+
+            <form onSubmit={handleAddOrgSubmit} className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewOrgRole('vendor')}
+                  className={`p-3 rounded-lg border text-left cursor-pointer ${
+                    newOrgRole === 'vendor'
+                      ? 'bg-[#252818] border-[#515C1E] text-white'
+                      : 'bg-[#1A1A1A] border-[#333333] text-zinc-400'
+                  }`}
+                >
+                  <div className="font-semibold">Vendor / Supplier</div>
+                  <div className="text-[10px] text-[#A1A1AA]">Bid on tenders</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewOrgRole('institution')}
+                  className={`p-3 rounded-lg border text-left cursor-pointer ${
+                    newOrgRole === 'institution'
+                      ? 'bg-[#252818] border-[#515C1E] text-white'
+                      : 'bg-[#1A1A1A] border-[#333333] text-zinc-400'
+                  }`}
+                >
+                  <div className="font-semibold">Institution / Buyer</div>
+                  <div className="text-[10px] text-[#A1A1AA]">Publish tenders</div>
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-mono uppercase tracking-wider text-[#A1A1AA] mb-1.5">
+                  {newOrgRole === 'vendor' ? 'Business / Agency Name' : 'Institution / Organisation Name'}
+                </label>
+                <input
+                  type="text"
+                  value={newOrgName}
+                  onChange={(e) => setNewOrgName(e.target.value)}
+                  placeholder={newOrgRole === 'vendor' ? 'e.g. Apex Audio Systems' : 'e.g. Bennett University'}
+                  required
+                  minLength={2}
+                  className="w-full border border-[#383838] bg-[#1A1A1A] text-white rounded-lg px-3.5 py-2.5 focus:border-[#D8FF45] focus:outline-none"
+                />
+              </div>
+
+              {newOrgRole === 'vendor' && (
+                <div>
+                  <label className="block font-mono uppercase tracking-wider text-[#A1A1AA] mb-1.5">Primary Vendor Category</label>
+                  <select
+                    value={newOrgCategory}
+                    onChange={(e) => setNewOrgCategory(e.target.value)}
+                    className="w-full border border-[#383838] bg-[#1A1A1A] text-white rounded-lg px-3.5 py-2.5 focus:border-[#D8FF45] focus:outline-none"
+                  >
+                    <option value="AV & Sound Systems">AV & Sound Systems</option>
+                    <option value="Stage & Concert Lighting">Stage & Concert Lighting</option>
+                    <option value="Catering & Food Services">Catering & Food Services</option>
+                    <option value="LED Display & Live Broadcasting">LED Display & Live Broadcasting</option>
+                    <option value="Stage Fabrication & Venue Decor">Stage Fabrication & Venue Decor</option>
+                    <option value="Merchandise & Delegate Kits">Merchandise & Delegate Kits</option>
+                    <option value="Security & Logistics">Security & Logistics</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAddOrgModalOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-[#1A1A1A] border border-[#333333] text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={orgSubmitting}
+                  className="px-4 py-2 rounded-lg bg-[#D8FF45] hover:bg-[#c9f034] text-[#121212] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {orgSubmitting ? 'Creating...' : 'Create & Switch'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

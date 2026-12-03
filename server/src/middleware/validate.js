@@ -15,14 +15,30 @@ export const validateRequest = (schema) => (req, res, next) => {
 };
 
 export const registerSchema = z.object({
-  name: z.string().min(2, 'Name must be at least 2 characters'),
-  email: z.string().email('Invalid email address'),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters'),
+  email: z.string().trim().email('Please enter a valid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
   role: z.enum(['vendor', 'institution', 'service_customer']),
-  organisationName: z.string().optional(),
-  organisationType: z.string().optional(),
-  phone: z.string().optional(),
-  title: z.string().optional()
+  organisationName: z.string().trim().optional(),
+  organisationType: z.string().trim().optional(),
+  phone: z.string().trim().optional(),
+  title: z.string().trim().optional()
+}).superRefine((data, ctx) => {
+  if ((data.role === 'vendor' || data.role === 'institution') && (!data.organisationName || data.organisationName.length < 2)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['organisationName'],
+      message: data.role === 'vendor'
+        ? 'Business / Agency name must be at least 2 characters'
+        : 'Institution / Organisation name must be at least 2 characters'
+    });
+  }
+});
+
+export const addOrganisationSchema = z.object({
+  organisationName: z.string().trim().min(2, 'Organisation / Business name must be at least 2 characters'),
+  role: z.enum(['vendor', 'institution']),
+  organisationType: z.string().trim().optional()
 });
 
 export const loginSchema = z.object({

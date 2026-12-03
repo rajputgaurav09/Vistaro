@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
 import { prisma } from '../db/prisma.js';
 import { authenticateToken, loadUserContext } from '../middleware/auth.js';
-import { validateRequest, registerSchema, loginSchema } from '../middleware/validate.js';
+import { validateRequest, registerSchema, loginSchema, addOrganisationSchema } from '../middleware/validate.js';
 import { mapVendorProfile, toOrgTypeEnum } from '../db/mappers.js';
 
 const router = express.Router();
@@ -113,19 +113,24 @@ router.post('/register', validateRequest(registerSchema), async (req, res, next)
 
     const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existing) {
-      return res.status(400).json({ error: 'An account with this email already exists' });
+      return res.status(409).json({
+        error: 'An account with this email already exists. Please sign in to access your workspace or add a vendor organisation.',
+        code: 'EMAIL_ALREADY_EXISTS'
+      });
     }
 
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(password, salt);
-    const orgEnumType = toOrgTypeEnum(organisationType || role);
+    const orgEnumType = toOrgTypeEnum(role);
 
     const createdUserId = await prisma.$transaction(async (tx) => {
       let orgId = null;
-      if (organisationName && organisationName.trim()) {
+      const trimmedOrg = organisationName ? organisationName.trim() : '';
+
+      if (trimmedOrg) {
         const newOrg = await tx.organisation.create({
           data: {
-            name: organisationName.trim(),
+            name: trimmedOrg,
             type: orgEnumType,
             verified: false
           }
@@ -136,7 +141,7 @@ router.post('/register', validateRequest(registerSchema), async (req, res, next)
           await tx.vendorProfile.create({
             data: {
               orgId: newOrg.id,
-              businessName: organisationName.trim(),
+              businessName: trimmedOrg,
               tagline: 'Professional Service Provider',
               categories: organisationType ? [organisationType] : [],
               serviceAreas: [],
@@ -190,6 +195,97 @@ router.post('/register', validateRequest(registerSchema), async (req, res, next)
       user: userCtx
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      return res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+        code: 'EMAIL_ALREADY_EXISTS'
+      });
+    }
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/organisations - Authenticated user adds an additional vendor or institution organisation
+router.post('/organisations', authenticateToken, validateRequest(addOrganisationSchema), async (req, res, next) => {
+  try {
+    const { organisationName, role, organisationType } = req.validatedBody;
+    const trimmedOrg = organisationName.trim();
+    const orgEnumType = toOrgTypeEnum(role);
+
+    const existingMembership = await prisma.organisationMember.findFirst({
+      where: {
+        userId: req.user.id,
+        org: {
+          name: { equals: trimmedOrg, mode: 'insensitive' },
+          type: orgEnumType
+        }
+      }
+    });
+
+    if (existingMembership) {
+      return res.status(409).json({
+        error: `You already manage a ${role} organisation named "${trimmedOrg}".`,
+        code: 'DUPLICATE_ORGANISATION'
+      });
+    }
+
+    const newOrg = await prisma.$transaction(async (tx) => {
+      const createdOrg = await tx.organisation.create({
+        data: {
+          name: trimmedOrg,
+          type: orgEnumType,
+          verified: false
+        }
+      });
+
+      await tx.organisationMember.create({
+        data: {
+          userId: req.user.id,
+          orgId: createdOrg.id,
+          role: 'OWNER'
+        }
+      });
+
+      if (role === 'vendor') {
+        await tx.vendorProfile.create({
+          data: {
+            orgId: createdOrg.id,
+            businessName: trimmedOrg,
+            tagline: 'Professional Service Provider',
+            categories: organisationType ? [organisationType] : [],
+            serviceAreas: [],
+            description: '',
+            capacity: 'Self-reported capacity',
+            experience: '1 year',
+            experienceYears: 1,
+            contactPreferences: { email: true, in_app: true },
+            verifiedStatus: 'Unverified New Partner',
+            rating: 5.0,
+            completedProjectsCount: 0,
+            certifications: []
+          }
+        });
+      }
+
+      return createdOrg;
+    });
+
+    const userCtx = await loadUserContext(req.user.id, newOrg.id);
+    const token = createToken(userCtx);
+    setAuthCookie(res, token);
+
+    res.status(201).json({
+      message: `${role === 'vendor' ? 'Vendor' : 'Institution'} organisation "${trimmedOrg}" added to your account.`,
+      token,
+      user: userCtx
+    });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      return res.status(409).json({
+        error: 'This organisation membership already exists on your account.',
+        code: 'DUPLICATE_ORGANISATION'
+      });
+    }
     next(err);
   }
 });

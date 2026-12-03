@@ -133,6 +133,23 @@ if (fs.existsSync(clientDist)) {
 // Global Error Handler
 app.use((err, req, res, next) => {
   console.error('Unhandled server error:', err);
+
+  if (err?.code === 'P2002') {
+    return res.status(409).json({
+      error: 'A record with those unique details already exists.',
+      code: 'CONFLICT',
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  if (err?.code === 'P1001' || err?.name === 'PrismaClientInitializationError') {
+    return res.status(503).json({
+      error: 'Database service is temporarily unavailable. Please try again shortly.',
+      code: 'DB_UNAVAILABLE',
+      timestamp: new Date().toISOString()
+    });
+  }
+
   res.status(err.status || 500).json({
     error: err.message || 'Internal server error occurred',
     timestamp: new Date().toISOString()

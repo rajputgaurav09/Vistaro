@@ -336,3 +336,86 @@ test('11. PostgreSQL Registration, Password Hashing, Login & Tender Persistence'
   const getRes = await fetch(`${baseUrl}/opportunities/${createdOppData.opportunity.id}`);
   assert.strictEqual(getRes.status, 200);
 });
+
+test('12. Vendor Registration, Duplicate Email 409, Sign-In, and Multi-Org Vendor Addition', async () => {
+  const vendorEmail = `qa-vendor-${Date.now()}@vistaro-qa.local`;
+  const vendorPass = 'VendorQa!2026';
+
+  // 1. Register genuinely new vendor
+  const regRes = await fetch(`${baseUrl}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'QA Vendor Lead',
+      email: vendorEmail,
+      password: vendorPass,
+      role: 'vendor',
+      organisationName: 'QA Acoustic Systems',
+      organisationType: 'AV & Sound Systems',
+      phone: '+91 98111 22334'
+    })
+  });
+  assert.strictEqual(regRes.status, 201);
+  const regData = await regRes.json();
+  assert.strictEqual(regData.user.role, 'vendor');
+  assert.ok(regData.user.organisation_id);
+  createdTestUserIds.push(regData.user.id);
+  createdTestOrgIds.push(regData.user.organisation_id);
+
+  // Verify VendorProfile persisted in PostgreSQL
+  const dbVendorProfile = await prisma.vendorProfile.findUnique({
+    where: { orgId: regData.user.organisation_id }
+  });
+  assert.ok(dbVendorProfile);
+  assert.strictEqual(dbVendorProfile.businessName, 'QA Acoustic Systems');
+
+  // 2. Duplicate registration attempt with existing email -> HTTP 409 Conflict (never 500)
+  const dupRes = await fetch(`${baseUrl}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'QA Vendor Lead',
+      email: vendorEmail,
+      password: vendorPass,
+      role: 'vendor',
+      organisationName: 'Another Acoustic Co',
+      organisationType: 'AV & Sound Systems'
+    })
+  });
+  assert.strictEqual(dupRes.status, 409);
+  const dupData = await dupRes.json();
+  assert.strictEqual(dupData.code, 'EMAIL_ALREADY_EXISTS');
+
+  // 3. Existing user signs in
+  const loginRes = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: vendorEmail, password: vendorPass })
+  });
+  assert.strictEqual(loginRes.status, 200);
+  const loginData = await loginRes.json();
+
+  // 4. Existing authenticated user adds an additional vendor organisation
+  const addOrgRes = await fetch(`${baseUrl}/auth/organisations`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginData.token}`
+    },
+    body: JSON.stringify({
+      organisationName: 'QA Lighting Studio',
+      role: 'vendor',
+      organisationType: 'Stage & Concert Lighting'
+    })
+  });
+  assert.strictEqual(addOrgRes.status, 201);
+  const addOrgData = await addOrgRes.json();
+  assert.strictEqual(addOrgData.user.memberships.length, 2);
+  createdTestOrgIds.push(addOrgData.user.organisation_id);
+
+  const dbSecondProfile = await prisma.vendorProfile.findUnique({
+    where: { orgId: addOrgData.user.organisation_id }
+  });
+  assert.ok(dbSecondProfile);
+  assert.strictEqual(dbSecondProfile.businessName, 'QA Lighting Studio');
+});

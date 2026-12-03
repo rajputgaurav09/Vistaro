@@ -18,37 +18,41 @@ export const LoginRegister = ({ onComplete }) => {
   // Form State
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('password123');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState('vendor'); // 'vendor' | 'institution'
   const [organisationName, setOrganisationName] = useState('');
   const [organisationType, setOrganisationType] = useState('University / Educational Institution');
   const [vendorCategory, setVendorCategory] = useState('AV & Sound Systems');
   const [phone, setPhone] = useState('');
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
+    setErrorCode(null);
     setSubmitting(true);
 
     try {
       if (isRegister) {
         await register({
-          name,
-          email,
+          name: name.trim(),
+          email: email.trim(),
           password,
           role,
-          organisationName,
+          organisationName: organisationName.trim(),
           organisationType: role === 'vendor' ? vendorCategory : organisationType,
-          phone
+          phone: phone.trim()
         });
       } else {
-        await login(email, password);
+        await login(email.trim(), password);
       }
       if (onComplete) onComplete();
     } catch (err) {
-      setError(err.message || 'Authentication failed');
+      setError(err.message || 'Authentication failed. Please check your details and try again.');
+      setErrorCode(err.code || (err.status === 409 ? 'EMAIL_ALREADY_EXISTS' : null));
     } finally {
       setSubmitting(false);
     }
@@ -147,8 +151,21 @@ export const LoginRegister = ({ onComplete }) => {
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg bg-[#2D1B1B] border border-[#642B2B] text-[#F87171] text-xs">
-            {error}
+          <div className="p-3.5 rounded-lg bg-[#2D1B1B] border border-[#642B2B] text-[#FCA5A5] text-xs space-y-2">
+            <div>{error}</div>
+            {isRegister && errorCode === 'EMAIL_ALREADY_EXISTS' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegister(false);
+                  setError('');
+                  setErrorCode(null);
+                }}
+                className="inline-flex items-center gap-1 text-[#D8FF45] font-mono underline hover:opacity-90 cursor-pointer"
+              >
+                Sign in with {email} instead →
+              </button>
+            )}
           </div>
         )}
 
@@ -187,6 +204,8 @@ export const LoginRegister = ({ onComplete }) => {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              placeholder="Minimum 6 characters"
+              minLength={isRegister ? 6 : 1}
               required
               className="w-full border border-[#383838] bg-[#1A1A1A] text-white rounded-lg px-3.5 py-2.5 focus:border-[#D8FF45] focus:outline-none"
             />
